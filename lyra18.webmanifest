@@ -1,0 +1,1 @@
+{"name": "LYRA Rakt\u00e1r", "short_name": "LYRA", "start_url": "./lyra18.html", "scope": "./", "display": "standalone", "background_color": "#f4f6f5", "theme_color": "#18332e", "icons": [{"src": "lyra-icon-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "lyra-icon-512.png", "sizes": "512x512", "type": "image/png"}]}
