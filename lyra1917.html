@@ -52,15 +52,17 @@ function preparePrint1914(x,a,queued){
  (async()=>{try{
  const lib=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
  lib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
- const doc=await lib.getDocument({data:bytes.slice()}).promise;
- async function encode(width){const out=[27,64,27,97,1,27,51,24];
- for(let n=1;n<=doc.numPages;n++){const page=await doc.getPage(n);const v=page.getViewport({scale:width/page.getViewport({scale:1}).width});const c=document.createElement('canvas');c.width=width;c.height=Math.ceil(v.height);const ctx=c.getContext('2d',{willReadFrequently:true});await page.render({canvasContext:ctx,viewport:v,background:'white'}).promise;const pix=ctx.getImageData(0,0,width,c.height).data;
- for(let y=0;y<c.height;y+=24){const band=new Uint8Array(width*3);let end=0;for(let x=0;x<width;x++){for(let b=0;b<3;b++){let val=0;for(let k=0;k<8;k++){let yy=y+b*8+k;if(yy<c.height){let i=(yy*width+x)*4;if((pix[i]*299+pix[i+1]*587+pix[i+2]*114)/1000<180)val|=128>>k;}}band[x*3+b]=val;if(val)end=x+1;}}if(end){/* Preserve centering by keeping the original width for nonblank bands. */out.push(27,42,33,width&255,width>>8);for(const byte of band)out.push(byte);}out.push(10);}}
- out.push(27,50,27,97,0,10,10,10);let binary='';for(let i=0;i<out.length;i+=8192)binary+=String.fromCharCode(...out.slice(i,i+8192));return {data:btoa(binary),size:out.length};}
- const full=await encode(576),compact=await encode(432);status.textContent='Nyomtatási adatok: '+full.size+' / '+compact.size+' bájt.';
- function link(label,payload){const a=el('a',label,box);a.href='intent:base64,'+payload.data+'#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;';a.style.cssText='display:block;text-align:center;padding:14px;background:#183830;color:white;border-radius:12px;margin:8px 0;text-decoration:none';}
- link('RawBT – kisebb adatméret (432 pont)',compact);link('RawBT – teljes szélesség (576 pont)',full);
- await doc.destroy();
+ const doc=await lib.getDocument({data:bytes.slice()}).promise;const out=[27,64,27,51,24];
+ for(let n=1;n<=doc.numPages;n++){const page=await doc.getPage(n);const v=page.getViewport({scale:576/page.getViewport({scale:1}).width});const c=document.createElement('canvas');c.width=576;c.height=Math.ceil(v.height);const ctx=c.getContext('2d',{willReadFrequently:true});await page.render({canvasContext:ctx,viewport:v,background:'white'}).promise;const pix=ctx.getImageData(0,0,c.width,c.height).data;
+ for(let y=0;y<c.height;y+=24){
+ const band=new Uint8Array(576*3);let left=576,right=-1;
+ for(let x=0;x<576;x++){for(let b=0;b<3;b++){let val=0;for(let k=0;k<8;k++){let yy=y+b*8+k;if(yy<c.height){let i=(yy*576+x)*4;if((pix[i]*299+pix[i+1]*587+pix[i+2]*114)/1000<170)val|=128>>k;}}band[x*3+b]=val;if(val){left=Math.min(left,x);right=Math.max(right,x);}}}
+ if(right>=left){const w=right-left+1;out.push(27,36,left&255,left>>8,27,42,33,w&255,w>>8);for(let i=left*3;i<(right+1)*3;i++)out.push(band[i]);}out.push(10);}}
+
+ out.push(27,50,10,10,10);let binary='';for(let i=0;i<out.length;i+=8192)binary+=String.fromCharCode(...out.slice(i,i+8192));const data=btoa(binary);status.textContent='Nyomtatási adatok készen: '+out.length+' bájt.';
+ btn('PRN letöltése – RawBT teszt',box,()=>{const u=URL.createObjectURL(new Blob([Uint8Array.from(out)],{type:'application/octet-stream'}));const a=document.createElement('a');a.href=u;a.download=file.name.replace(/\.pdf$/i,'.prn');a.click();setTimeout(()=>URL.revokeObjectURL(u),60000)});
+ const direct=el('a','Nyomtatás / RawBT',box);direct.href='rawbt:base64,'+data;direct.style.cssText='display:block;text-align:center;padding:14px;background:#183830;color:white;border-radius:12px;margin:8px 0;text-decoration:none';
+ const alt=el('a','RawBT – alternatív indítás',box);alt.href='intent:base64,'+data+'#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;';alt.style.cssText=direct.style.cssText;
  }catch(e){status.textContent='Átalakítási hiba: '+e.message;}})();
  btn('PDF letöltése',box,()=>{const url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download=file.name;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000)});
  if(queued)btn('Kinyomtatva – igazolás',box,()=>run(async()=>{if(!confirm('A teljes nyugta ténylegesen kijött a nyomtatóból?'))return;await api('receiptPrint1914Done',{order:x.order});a.remove();return 'Nyomtatás igazolva'}));
