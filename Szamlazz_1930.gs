@@ -1,0 +1,111 @@
+// LYRA 1.9 – tesztüzemhez. Az API-kulcs kizárólag Script Properties-ben.
+function lx(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;')}
+function agent19(kind,head,tail){
+ const key=PropertiesService.getScriptProperties().getProperty('SZAMLAZZ_AGENT_KEY');if(!key)throw Error('Hiányzik az API-kulcs');
+ const roots={create:'xmlnyugtacreate',send:'xmlnyugtasend',storno:'xmlnyugtast'},root=roots[kind];
+ const xml=`<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="http://www.szamlazz.hu/${root}"><beallitasok><szamlaagentkulcs>${lx(key)}</szamlaagentkulcs>${kind==='send'?'':'<pdfLetoltes>false</pdfLetoltes>'}</beallitasok><fejlec>${head}</fejlec>${tail||''}</${root}>`;
+ const r=UrlFetchApp.fetch('https://www.szamlazz.hu/szamla/',{method:'post',payload:{['action-szamla_agent_nyugta_'+kind]:Utilities.newBlob(xml,'text/xml','nyugta.xml')},muteHttpExceptions:true});
+ const body=r.getContentText();if(r.getResponseCode()!==200||!/<(?:\w+:)?sikeres>true<\//.test(body))throw Error('API-válasz ellenőrzendő');
+ const match=body.match(/<(?:\w+:)?nyugtaszam>([^<]+)<\//i);return match?match[1]:'';
+}
+function receiptSheet19(){const s=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('sheet'));let t=s.getSheetByName('Receipts19');if(!t){t=s.insertSheet('Receipts19');t.appendRow(['order','user','date','state','receipt','payment','email','delivery','total','service','items','storno','document','buyer']);}return t}
+function receiptRows19(){return receiptSheet19().getDataRange().getValues().slice(1)}
+function receipt19(q,id,admin,p,m,inactive){
+ if(q.action.startsWith('receiptBarcode1930'))return barcode1930(q,id,admin,p,inactive);
+ if(['receiptOrderGet1911','receiptOrderSave1911','receiptOrderClose1911'].includes(q.action))return orderServer1911(q,id,admin,p,inactive);
+ if(q.action.startsWith('receiptPrint1914'))return print1914(q,id,admin);
+ const t=receiptSheet19(),rr=receiptRows19(),a=q.action;if(!t.getRange(1,15).getValue())t.getRange(1,13,1,5).setValues([['document','buyer','error','resolvedAt','resolvedBy']]);let i=rr.findIndex(r=>r[0]===q.order),r=rr[i];
+ if(a==='receiptGuestCache'||a==='receiptContacts'||a==='receiptGuests'||a==='receiptGuestSave'||a==='receiptGuestDelete')return guests197(q,admin);
+ if(a==='receiptArchive'){if(!admin)throw Error('Nincs jogosultság');if(q.email!==undefined){if(!valid191(q.email))throw Error('Hibás email');PropertiesService.getScriptProperties().setProperty('LYRA_ARCHIVE_EMAIL',q.email)}return {ok:true,email:archive191()}}
+ if(a==='receiptResolve'){
+ if(!admin||!r||r[3]!=='pending'||r[4]||q.confirmed!==true)throw Error('Nem oldható fel');
+ if(m.some(x=>x[9]==='Kosár:'+r[0]))throw Error('Készletmozgás történt – kézi egyeztetés szükséges');
+ if(JSON.parse(r[10]).some(x=>x.code))throw Error('Termékes függő tranzakció – kézi készletegyeztetés szükséges');
+ t.getRange(i+2,15,1,3).setValues([[String(r[14]||''),new Date(),id]]);t.getRange(i+2,4).setValue('failed');SpreadsheetApp.flush();return {ok:true};
+ }
+ if(a==='receiptReport199')return {ok:true,entries:rr.filter(r=>admin||r[1]===id).map(r=>({user:r[1],day:Utilities.formatDate(new Date(r[2]),'Europe/Budapest','yyyy-MM-dd'),state:r[3],total:Number(r[8]),service:Number(r[9]),payment:r[5],document:r[12]||'receipt',order:r[0],receipt:r[4],storno:r[11]}))};
+ if(a==='receiptItems1927'){if(!r||(!admin&&r[1]!==id))throw Error('Nincs jogosultság');let items=JSON.parse(r[10]||'[]');if(!Array.isArray(items))throw Error('Hibás tételadat');return {ok:true,items:items.map(x=>({name:x.name,qty:x.qty,sell:x.sell,...(admin?{code:x.code,originalSell:x.originalSell,discountBy:x.discountBy}:{})}))};}
+ if(a==='receiptList')return {ok:true,receipts:rr.filter(r=>admin||r[1]===id).map(r=>({order:r[0],user:r[1],date:r[2],state:r[3],receipt:r[4],payment:r[5],delivery:r[7],total:r[8],service:r[9],storno:r[11],stornoDelivery:r[17]||'',document:r[12]||'receipt',error:admin?String(r[14]||''):'',resolvable:admin&&r[3]==='pending'&&!r[4]&&!m.some(x=>x[9]==='Kosár:'+r[0])&&JSON.parse(r[10]||'[]').every(x=>!x.code)}))};
+ if(a==='receiptPrinted'){if(!admin||!r||r[7]!=='print'||r[3]!=='done')throw Error('Nem nyomtatható');t.getRange(i+2,8).setValue('printed');return {ok:true}}
+ if(a==='receiptEmail'){if(r&&r[12]==='invoice')throw Error('Számla újraküldése a Számlázz.hu felületén');if(!r||(!admin&&r[1]!==id)||r[3]!=='done')throw Error('Nincs jogosultság vagy nem kész');let email=String(q.email||r[6]||'');if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||/^[=+\-@]/.test(email))throw Error('Hibás email');agent19('send',`<nyugtaszam>${lx(r[4])}</nyugtaszam>`,`<emailKuldes><email>${lx(email)}</email><emailTargy>LYRA nyugta</emailTargy><emailSzoveg>Köszönjük a vásárlást!</emailSzoveg></emailKuldes>`);t.getRange(i+2,7,1,2).setValues([[email,'emailed']]);return {ok:true}}
+ if(a==='receiptStorno'){if(!admin||!r||r[3]!=='done')throw Error('Nem sztornózható');let items=JSON.parse(r[10]);let plan=items.filter(x=>x.code).map(x=>{let j=p.findIndex(y=>String(y[0])===x.code);if(j<0)throw Error('Hiányzó termék');return {x,j}});t.getRange(i+2,4).setValue('storno_pending');SpreadsheetApp.flush();let inv=r[12]==='invoice';let result=inv?invoice193('storno',null,null,r[4],r[6]):null;let no=inv?result.no:agent19('storno',`<nyugtaszam>${lx(r[4])}</nyugtaszam>`);if(!no)throw Error('Sztornószám ellenőrzendő');t.getRange(i+2,12).setValue(no);SpreadsheetApp.flush();for(const {x,j} of plan){sheet('Products').getRange(j+2,4).setValue(Number(p[j][3])+x.qty);let old=m.find(y=>y[8]==='sale'&&y[9]==='Kosár:'+r[0]&&String(y[3])===x.code);if(old)sheet('Moves').appendRow([Utilities.getUuid(),new Date(),r[1],x.code,x.name,x.qty,x.sell,old[7],'reverse',old[0]])}t.getRange(i+2,4).setValue('cancelled');if(!inv){t.getRange(1,18).setValue('stornoDelivery');t.getRange(i+2,18).setValue('print');}SpreadsheetApp.flush();let warnings=inv?archiveInvoice193(result):deliver191(no,r[6]);return {ok:true,warnings}}
+ if(a!=='receiptSale')throw Error('Ismeretlen nyugtaművelet');
+ if(!/^[a-f0-9-]{36}$/.test(String(q.order)))throw Error('Hibás rendelésazonosító');
+ if(r){if(r[1]!==id)throw Error('Nincs jogosultság');if(r[3]==='done')return {ok:true,total:r[8],receipt:r[4]};throw Error('Függő tranzakció – admin ellenőrzés szükséges, ne állíts ki új nyugtát!')}
+ if(rr.some(x=>['pending','storno_pending'].includes(x[3])))throw Error('Függő tranzakció – admin ellenőrzés szükséges');
+ let service=Number(q.service||0),email=String(q.email||'').trim();if(!Number.isSafeInteger(service)||service<0||(!admin&&service))throw Error('Hibás szolgáltatás');if(email&&(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||/^[=+\-@]/.test(email)))throw Error('Hibás email');if(!['készpénz','bankkártya'].includes(q.payment)||!Array.isArray(q.items)||q.items.length>100)throw Error('Hibás kosár');
+ let seen=new Set(),items=[],plan=[];for(const x of q.items){let c=String(x.code),j=p.findIndex(y=>String(y[0])===c),y=p[j];if(j<0||seen.has(c)||inactive.has(c)||!Number.isSafeInteger(x.qty)||x.qty<1||Number(y[3])<x.qty||!Number.isSafeInteger(x.sell)||x.sell<1||!Number.isSafeInteger(Number(y[6]))||Number(y[6])<1||(x.originalSell===undefined?x.sell:x.originalSell)!==Number(y[6])||(!admin&&Number(y[6])!==x.sell)||x.sell>Number(y[6]))throw Error('Hibás kosár vagy készlet/ár változott');seen.add(c);items.push({code:c,name:y[1],qty:x.qty,sell:x.sell,originalSell:Number(y[6]),...(x.sell!==Number(y[6])?{discountBy:id}:{})});plan.push({j,y,x})}if(service)items.push({name:'Fodrászati szolgáltatás',qty:1,sell:service});let total=items.reduce((s,x)=>s+x.qty*x.sell,0);if(!Number.isSafeInteger(total)||total<=0)throw Error('Üres kosár');
+ let inv=q.document==='invoice';let buyer=inv?buyer193(q.buyer,email):null;let lines=items.map(x=>{let gross=x.qty*x.sell,net=Math.round(gross/1.27*100)/100;return `<tetel><megnevezes>${lx(x.name)}</megnevezes><mennyiseg>${x.qty}</mennyiseg><mennyisegiEgyseg>db</mennyisegiEgyseg><nettoEgysegar>${(net/x.qty).toFixed(6)}</nettoEgysegar><afakulcs>27</afakulcs><netto>${net.toFixed(2)}</netto><afa>${(gross-net).toFixed(2)}</afa><brutto>${gross}</brutto></tetel>`}).join('');
+ t.appendRow([q.order,id,new Date(),'pending','',q.payment,email,email?'email_pending':'print',total,service,JSON.stringify(items),'',inv?'invoice':'receipt',buyer?JSON.stringify(buyer):'']);let row=t.getLastRow();q.shortOrder="L"+Utilities.formatDate(new Date(),"Europe/Budapest","yy")+"/"+String(row-1).padStart(6,"0");SpreadsheetApp.flush();
+ let result,no;try{result=inv?invoice193('create',q,buyer,null,email,lines):null;no=inv?result.no:agent19('create',`<hivasAzonosito>${q.order}</hivasAzonosito><elotag>LYRA</elotag><fizmod>${lx(q.payment)}</fizmod><penznem>Ft</penznem><megjegyzes>LYRA Raktár</megjegyzes><pdfSablon>N</pdfSablon><rendelesSzam>${lx(q.shortOrder)}</rendelesSzam>`,`<tetelek>${lines}</tetelek>`);if(!no)throw Error('Bizonylatszám ellenőrzendő');}catch(e){let detail=String(e.message||e);let key=PropertiesService.getScriptProperties().getProperty('SZAMLAZZ_AGENT_KEY');if(key)detail=detail.split(key).join('[REJTETT]');t.getRange(row,15).setValue('Hiba: '+detail.slice(0,1000));throw Error(detail);}t.getRange(row,5).setValue(no);SpreadsheetApp.flush();
+ for(const {j,y,x} of plan){sheet('Products').getRange(j+2,4).setValue(Number(y[3])-x.qty);sheet('Moves').appendRow([Utilities.getUuid(),new Date(),id,String(y[0]),y[1],x.qty,x.sell,y[5],'sale','Kosár:'+q.order])}t.getRange(row,4).setValue('done');SpreadsheetApp.flush();
+ let warnings=inv?archiveInvoice193(result):deliver191(no,email);try{remember197(email,buyer,q.guestId)}catch(e){warnings.push('Vendégadat mentése sikertelen')}if(email&&!warnings.includes('Vendég e-mail sikertelen')&&(email.toLowerCase()!==archive191().toLowerCase()||!warnings.includes('Szalon e-mail sikertelen')))t.getRange(row,8).setValue('emailed');return {ok:true,total,receipt:no,warnings};
+}
+
+function archive191(){return PropertiesService.getScriptProperties().getProperty('LYRA_ARCHIVE_EMAIL')||'sstylingbp@gmail.com'}
+function valid191(e){return typeof e==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)&&!/^[=+\-@]/.test(e)}
+function receiptPdf192(no){
+ const key=PropertiesService.getScriptProperties().getProperty('SZAMLAZZ_AGENT_KEY');if(!key)throw Error('Hiányzik az API-kulcs');
+ const xml=`<?xml version="1.0" encoding="UTF-8"?><xmlnyugtaget xmlns="http://www.szamlazz.hu/xmlnyugtaget"><beallitasok><szamlaagentkulcs>${lx(key)}</szamlaagentkulcs><pdfLetoltes>true</pdfLetoltes></beallitasok><fejlec><nyugtaszam>${lx(no)}</nyugtaszam><pdfSablon>N</pdfSablon></fejlec></xmlnyugtaget>`;
+ const r=UrlFetchApp.fetch('https://www.szamlazz.hu/szamla/',{method:'post',payload:{'action-szamla_agent_nyugta_get':Utilities.newBlob(xml,'text/xml','nyugta.xml')},muteHttpExceptions:true});
+ const body=r.getContentText(),m=body.match(/<(?:\w+:)?nyugtaPdf(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?nyugtaPdf>/i);
+ if(r.getResponseCode()!==200||!/<(?:\w+:)?sikeres>true<\//.test(body)||!m)throw Error('Nyugta PDF lekérése sikertelen');
+ const bytes=Utilities.base64Decode(m[1].replace(/\s/g,''));if(bytes.slice(0,5).join(',')!=='37,80,68,70,45')throw Error('Érvénytelen PDF');
+ return Utilities.newBlob(bytes,'application/pdf',no+'.pdf');
+}
+function archivePdf192(no){const address=archive191();if(!valid191(address))throw Error('Hibás archív cím');MailApp.sendEmail({name:'LYRA Szalon',to:address,subject:'LYRA nyugta – '+no,body:'A LYRA Raktár bizonylata mellékelve.',attachments:[receiptPdf192(no)]});}
+function deliver191(no,email){let warnings=[];if(email&&email.toLowerCase()!==archive191().toLowerCase()){try{agent19('send',`<nyugtaszam>${lx(no)}</nyugtaszam>`,`<emailKuldes><email>${lx(email)}</email><emailTargy>LYRA nyugta</emailTargy><emailSzoveg>Köszönjük!</emailSzoveg></emailKuldes>`)}catch(e){warnings.push('Vendég e-mail sikertelen')}}try{archivePdf192(no)}catch(e){warnings.push('Szalon e-mail sikertelen');console.warn('Archív PDF küldés sikertelen: '+no)}return warnings}
+function tesztArchiv192(){archivePdf192('LYRA-2026-6');Logger.log('PDF elküldve a szalon címére.');}
+
+function buyer193(b,email){if(!b||!valid191(email))throw Error('Számlához vevői e-mail szükséges');let o={};for(let k of ['name','zip','city','address','tax']){o[k]=String(b[k]||'').trim();if(o[k].length>200)throw Error('Túl hosszú adat');if(k!=='tax'&&!o[k])throw Error('Hiányzó számlázási adat');}if(!/^\d{4}$/.test(o.zip)||o.tax&&!/^\d{8}-\d-\d{2}$/.test(o.tax))throw Error('Hibás irányítószám vagy adószám');return o;}
+function invoice193(kind,q,b,no,email,lines){
+ const key=PropertiesService.getScriptProperties().getProperty('SZAMLAZZ_AGENT_KEY');if(!key)throw Error('Hiányzó kulcs');
+ const date=Utilities.formatDate(new Date(),'Europe/Budapest','yyyy-MM-dd'),st=kind==='storno',root=st?'xmlszamlast':'xmlszamla';
+ const settings=`<beallitasok><szamlaagentkulcs>${lx(key)}</szamlaagentkulcs><eszamla>true</eszamla><szamlaLetoltes>true</szamlaLetoltes><valaszVerzio>2</valaszVerzio></beallitasok>`;
+ const content=st?`<fejlec><szamlaszam>${lx(no)}</szamlaszam><keltDatum>${date}</keltDatum><tipus>SS</tipus></fejlec><elado/><vevo><email>${lx(email)}</email></vevo>`:`<fejlec><keltDatum>${date}</keltDatum><teljesitesDatum>${date}</teljesitesDatum><fizetesiHataridoDatum>${date}</fizetesiHataridoDatum><fizmod>${lx(q.payment)}</fizmod><penznem>HUF</penznem><szamlaNyelve>hu</szamlaNyelve><megjegyzes>LYRA Raktár</megjegyzes><rendelesSzam>${lx(q.shortOrder)}</rendelesSzam></fejlec><elado/><vevo><nev>${lx(b.name)}</nev><irsz>${lx(b.zip)}</irsz><telepules>${lx(b.city)}</telepules><cim>${lx(b.address)}</cim><email>${lx(email)}</email><sendEmail>true</sendEmail>${b.tax?'<adoszam>'+lx(b.tax)+'</adoszam>':''}</vevo><tetelek>${lines.replace(/<(\/?)(netto|afa|brutto)>/g,(_,slash,tag)=>'<'+slash+({netto:'nettoErtek',afa:'afaErtek',brutto:'bruttoErtek'}[tag])+'>')}</tetelek>`;
+ const xml=`<?xml version="1.0" encoding="UTF-8"?><${root} xmlns="http://www.szamlazz.hu/${root}">${settings}${content}</${root}>`;
+ const r=UrlFetchApp.fetch('https://www.szamlazz.hu/szamla/',{method:'post',payload:{[st?'action-szamla_agent_st':'action-xmlagentxmlfile']:Utilities.newBlob(xml,'text/xml','invoice.xml')},muteHttpExceptions:true});
+ const body=r.getContentText(),n=body.match(/<(?:\w+:)?szamlaszam>([^<]+)<\//),pdf=body.match(/<(?:\w+:)?pdf>([\s\S]*?)<\//);if(r.getResponseCode()!==200||!/<(?:\w+:)?sikeres>true<\//.test(body)||!n){const h=r.getAllHeaders();const safe=v=>String(v||'').split(key).join('[REJTETT]').split(lx(key)).join('[REJTETT]').slice(0,800);const msg=body.match(/<(?:\w+:)?(?:hibauzenet|hibakod)>([^<]*)<\//gi)||[];const detail='HTTP '+r.getResponseCode()+'; '+safe(h.szlahu_error||h['szlahu_error']||'')+'; '+safe(h.szlahu_error_code||'')+'; '+safe(msg.join(' '));console.error(detail);throw Error('Számla API: '+detail+'; ne ismételd meg.');}return {no:n[1],pdf:pdf?pdf[1]:''};
+}
+function archiveInvoice193(r){try{let bytes=Utilities.base64Decode(r.pdf.replace(/\s/g,''));if(bytes.slice(0,5).join(',')!=='37,80,68,70,45')throw Error('PDF hiányzik');MailApp.sendEmail({name:'LYRA Szalon',to:archive191(),subject:'LYRA számla – '+r.no,body:'A számla mellékelve.',attachments:[Utilities.newBlob(bytes,'application/pdf',r.no+'.pdf')]});return []}catch(e){return ['Szalon e-mail sikertelen']}}
+
+function guestSheet197(){let db=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('sheet')),t=db.getSheetByName('Guests197');if(!t){t=db.insertSheet('Guests197');t.appendRow(['id','email','name','zip','city','address','tax']);t.getRange('A:G').setNumberFormat('@')}return t}
+function guestRows197(t){return t.getDataRange().getDisplayValues().slice(1).map((r,i)=>({id:r[0],email:r[1],name:r[2],zip:r[3],city:r[4],address:r[5],tax:r[6],row:i+2}))}
+function guestNorm197(v){return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim()}
+function guestWrite197(t,g,row){let vals=['id','email','name','zip','city','address','tax'].map(k=>String(g[k]||''));if(vals.some(v=>/^[=+@-]/.test(v)||v.length>200))throw Error('Érvénytelen vendégadat');t.getRange(row||t.getLastRow()+1,1,1,7).setNumberFormat('@').setValues([vals])}
+function remember197(email,buyer,selected){if(!valid191(email)||email.toLowerCase()===archive191().toLowerCase())return;let t=guestSheet197(),rows=guestRows197(t),matches=rows.filter(g=>g.email.toLowerCase()===email.toLowerCase());let g=buyer?matches.find(x=>x.name===buyer.name&&x.address===buyer.address&&x.zip===buyer.zip&&x.city===buyer.city&&x.tax===buyer.tax):matches[0];if(g)return;if(buyer){let blank=matches.find(x=>!x.name);guestWrite197(t,{id:blank?blank.id:Utilities.getUuid(),email,...buyer},blank&&blank.row)}else guestWrite197(t,{id:Utilities.getUuid(),email})}
+function guests197(q,admin){let t=guestSheet197(),rows=guestRows197(t),a=q.action,query=guestNorm197(q.query);if(a==='receiptGuestCache')return {ok:true,guests:admin?rows.map(({row,...g})=>g):[],emails:[...new Set(rows.map(g=>g.email).filter(Boolean))]};if(a==='receiptContacts')return {ok:true,emails:query.length<3?[]:[...new Set(rows.filter(g=>guestNorm197(g.email).includes(query)).map(g=>g.email))].slice(0,10)};if(!admin)throw Error('Nincs jogosultság');if(a==='receiptGuests')return {ok:true,guests:rows.filter(g=>!query||guestNorm197(g.name+' '+g.email).includes(query)).slice(0,100).map(({row,...g})=>g)};let g=rows.find(x=>x.id===q.id);if(!g)throw Error('Vendég nem található');if(a==='receiptGuestDelete'){t.deleteRow(g.row);return {ok:true}}let email=String(q.email||'').trim();if(!valid191(email)||email.toLowerCase()===archive191().toLowerCase())throw Error('Hibás vendég e-mail');let b=q.buyer||{},clean=Object.values(b).some(Boolean)?buyer193(b,email):{};guestWrite197(t,{id:g.id,email,...clean},g.row);return {ok:true}}
+
+function orderServer1911(q,id,admin,p,inactive){if(!admin)throw Error('Nincs jogosultság');let ss=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('sheet')),t=ss.getSheetByName('Orders1911');if(!t){t=ss.insertSheet('Orders1911');t.appendRow(['version','state','date','user','items']);}let rows=t.getDataRange().getValues(),last=rows.length>1?rows[rows.length-1]:null,version=last?String(last[0]):'',items=last&&last[1]==='draft'?JSON.parse(last[4]):null;if(q.action==='receiptOrderGet1911')return {ok:true,version,items};if(String(q.version||'')!==version)throw Error('Másik eszköz módosította a rendelést. Frissítsd a kimutatást.');if(!Array.isArray(q.items)||q.items.length>1000)throw Error('Hibás rendelés');let seen=new Set(),clean=q.items.map(x=>{let code=String(x.code),qty=x.qty;if(seen.has(code)||inactive.has(code)||!p.some(y=>String(y[0])===code)||!Number.isSafeInteger(qty)||qty<1||qty>999999)throw Error('Hibás termék vagy mennyiség');seen.add(code);return {code,qty}}),json=JSON.stringify(clean);if(json.length>45000)throw Error('Túl hosszú rendelés');let v=Utilities.getUuid(),close=q.action==='receiptOrderClose1911';t.appendRow([v,close?'closed':'draft',new Date(),id,json]);return {ok:true,version:v,items:close?null:clean};}
+
+function print1914(q,id,admin,printer=false){
+ if(!admin)throw Error('A központi nyomtatáshoz admin belépés szükséges');
+ const t=receiptSheet19(),rr=receiptRows19(),a=q.action,props=PropertiesService.getScriptProperties();
+ const job=(r,st)=>({order:String(r[0])+(st?':storno':''),user:r[1],receipt:st?r[11]:r[4],total:st?-Number(r[8]):r[8],attempt:props.getProperty('printAttempt:'+r[0]+(st?':storno':''))||''});
+ if(a==='receiptPrint1914List')return {ok:true,jobs:rr.flatMap(r=>r[12]==='invoice'?[]:[...(r[3]==='done'&&r[7]==='print'&&r[4]?[job(r,false)]:[]),...(r[3]==='cancelled'&&r[11]&&r[17]==='print'?[job(r,true)]:[])])};
+ const order=String(q.order||''),st=order.endsWith(':storno'),base=st?order.slice(0,-7):order,i=rr.findIndex(r=>String(r[0])===base),r=rr[i];
+ if(!r||r[12]==='invoice'||(st? r[3]!=='cancelled'||!r[11]:!['done','cancelled'].includes(r[3])||!r[4]))throw Error('Nem nyomtatható nyugta');
+ const delivery=st?r[17]:r[7],col=st?18:8,no=st?r[11]:r[4],key='printAttempt:'+order;
+ const queued=delivery==='print'&&(st||r[3]==='done');
+ if(printer&&!queued)throw Error('Nincs a nyomtatási sorban');
+ if(a==='receiptPrint1914Claim'){if(!queued||props.getProperty(key))throw Error('Már lefoglalt vagy nyomtatott nyugta');props.setProperty(key,new Date().toISOString());return {ok:true};}
+ if(a==='receiptPrint1914Reset'){if(!queued||q.confirmed!==true)throw Error('Megerősítés szükséges');props.deleteProperty(key);return {ok:true};}
+ if(a==='receiptPrint1914Pdf')return {ok:true,pdf:Utilities.base64Encode(receiptPdf192(no).getBytes()),receipt:no};
+ if(a==='receiptPrint1914Done'){if(!queued)throw Error('Már nincs a várólistán');t.getRange(i+2,col).setValue('printed');props.deleteProperty(key);return {ok:true};}
+ throw Error('Ismeretlen nyomtatási művelet');
+}
+
+// 1.9.30 – verified physical barcodes, independent of product IDs.
+function barcode1930(q,id,admin,p,inactive){
+ const db=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('sheet'));
+ let t=db.getSheetByName('Barcodes1930');if(!t){t=db.insertSheet('Barcodes1930');t.appendRow(['barcode','code','user','date']);t.getRange('A:C').setNumberFormat('@');}
+ const rows=t.getDataRange().getDisplayValues().slice(1), a=q.action;
+ if(a==='receiptBarcode1930List')return {ok:true,aliases:rows.filter(r=>r[0]&&p.some(y=>String(y[0])===r[1])&&(admin||!inactive.has(r[1]))).map(r=>({barcode:r[0],code:r[1]}))};
+ const b=String(q.barcode||'').trim();if(!/^[0-9]{6,18}$/.test(b))throw Error('Hibás vonalkód (6–18 számjegy)');
+ const i=rows.findIndex(r=>r[0]===b);
+ if(a==='receiptBarcode1930Delete'){if(!admin)throw Error('Nincs jogosultság');if(i<0)throw Error('Nem található');t.deleteRow(i+2);return {ok:true};}
+ if(a!=='receiptBarcode1930Save')throw Error('Ismeretlen művelet');
+ const c=String(q.code||'');if(!p.some(y=>String(y[0])===c)||inactive.has(c))throw Error('Nem aktív termék');
+ if(i>=0){if(rows[i][1]===c)return {ok:true};if(!admin||q.replace!==true)throw Error('A vonalkód már másik termékhez tartozik');}
+ t.getRange(i>=0?i+2:t.getLastRow()+1,1,1,4).setValues([[b,c,id,new Date()]]);SpreadsheetApp.flush();return {ok:true};
+}
